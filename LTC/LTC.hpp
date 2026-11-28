@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/circular_buffer.hpp>
+#include <LTC/LtcEncoder.hpp>
 
 #include <halp/audio.hpp>
 #include <halp/controls.hpp>
@@ -26,10 +26,7 @@ struct LTCGenerator
 
   struct
   {
-    struct : halp::spinbox_i32<"Offset (s)", halp::irange{-128000, 128000, 0}>
-    {
-      void update(LTCGenerator& self) { self.update(); }
-    } offset;
+    halp::spinbox_i32<"Offset (s)", halp::irange{-128000, 128000, 0}> offset;
 
     struct : halp::enum_t<LTC_TV_STANDARD, "Framerate">
     {
@@ -39,8 +36,6 @@ struct LTCGenerator
             = {"525 (30fps)", "625 (25 fps)", "1125 (30fps)", "Film (24 fps)"};
         LTC_TV_STANDARD init{};
       };
-
-      void update(LTCGenerator& self) { self.update(); }
     } rate;
   } inputs;
 
@@ -50,18 +45,15 @@ struct LTCGenerator
   } outputs;
 
   void prepare(halp::setup setup);
-  void update();
 
-  ~LTCGenerator();
   using tick = halp::tick_flicks;
   void operator()(halp::tick_flicks tk);
 
 private:
-  halp::setup setup;
-  LTCEncoder* m_encoder{};
+  ossia::sync::frame_rate frame_rate() const noexcept;
 
-  int m_current_byte = 0;
-  boost::circular_buffer<uint8_t> m_buffer;
-  int64_t m_current_flicks{};
+  ltc_encoder m_encoder;
+  double m_offset{};
+  int64_t m_next_flicks{-1};
 };
 }
