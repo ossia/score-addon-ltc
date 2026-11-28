@@ -3,7 +3,6 @@
 #include "XWax.hpp"
 
 #include <cmath>
-#include <timecoder.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -28,83 +27,25 @@ static constexpr const char* timecode_names[] = {
     "pioneer_b",      // Pioneer_B
 };
 
-XWaxDVS::XWaxDVS()
-{
-  m_timecoder = new timecoder{};
-}
-
-XWaxDVS::~XWaxDVS()
-{
-  clear_timecoder();
-  delete m_timecoder;
-}
+XWaxDVS::XWaxDVS() = default;
+XWaxDVS::~XWaxDVS() = default;
 
 const char* XWaxDVS::get_timecode_name() const
 {
   const int idx = static_cast<int>(inputs.vinyl_type.value);
   if(idx >= 0 && idx < static_cast<int>(std::size(timecode_names)))
     return timecode_names[idx];
-  return timecode_names[0]; // Default to Serato 2a
-}
-
-double XWaxDVS::get_speed_multiplier() const
-{
-  // RPM_33 = 1.0, RPM_45 = 1.35
-  return (inputs.speed.value == Speed::RPM_45) ? 1.35 : 1.0;
-}
-
-void XWaxDVS::clear_timecoder()
-{
-  if(m_initialized && m_timecoder)
-  {
-    if(m_timecoder->mon)
-    {
-      timecoder_monitor_clear(m_timecoder);
-    }
-    timecoder_clear(m_timecoder);
-    m_initialized = false;
-  }
-  m_timecode_def = nullptr;
+  return timecode_names[0];
 }
 
 void XWaxDVS::init_timecoder()
 {
-  clear_timecoder();
-
-  if(m_setup.rate <= 0)
-    return;
-
-  const char* timecode_name = get_timecode_name();
-  const double speed = get_speed_multiplier();
-
-  // Use legacy pitch filter if AlphaBeta is selected
   using filter_type = std::decay_t<decltype(inputs.pitch_filter.value)>;
-  const bool use_legacy_pitch = (inputs.pitch_filter.value == static_cast<filter_type>(1));
+  const bool legacy_pitch = (inputs.pitch_filter.value == static_cast<filter_type>(1));
+  const bool rpm_45 = inputs.speed.value == Speed::RPM_45;
+  if(!m_decoder.prepare(get_timecode_name(), rpm_45, legacy_pitch, m_setup.rate))
+    m_decoder.prepare("serato_2a", rpm_45, legacy_pitch, m_setup.rate);
 
-  // Find the timecode definition (this builds the LUT if needed)
-  // Pass nullptr for lut_dir_path - xwax will use default or skip caching
-  m_timecode_def = timecoder_find_definition(timecode_name, nullptr);
-
-  if(!m_timecode_def)
-  {
-    // Fallback to serato_2a if the requested format fails
-    m_timecode_def = timecoder_find_definition("serato_2a", nullptr);
-    if(!m_timecode_def)
-      return; // Give up if even the default fails
-  }
-
-  // Initialize the timecoder
-  timecoder_init(
-      m_timecoder,
-      m_timecode_def,
-      speed,
-      static_cast<unsigned int>(m_setup.rate),
-      false, // Not phono level (line level)
-      use_legacy_pitch);
-
-  m_initialized = true;
-
-  // Reset quality tracking
   std::fill(std::begin(m_quality_ring), std::end(m_quality_ring), 0);
   m_quality_ring_index = 0;
   m_quality_ring_filled = 0;
@@ -115,10 +56,6 @@ void XWaxDVS::init_timecoder()
 void XWaxDVS::prepare(halp::setup setup)
 {
   m_setup = setup;
-
-  // Pre-allocate work buffer for a reasonable buffer size
-  // This will be resized if needed during processing
-  m_work_buffer.reserve(4096);
 
   // Force reinitialization on next process call
   m_last_vinyl_type = -1;
@@ -145,8 +82,7 @@ void XWaxDVS::operator()(halp::tick_flicks tk)
     m_last_pitch_filter = current_pitch_filter;
   }
 
-  // Cannot process without a valid timecoder
-  if(!m_initialized || !m_timecoder)
+  if(!m_decoder.prepared() || inputs.audio.channels < 2 || frames <= 0)
   {
     outputs.speed = 0.0;
     outputs.tempo = 0.0;
@@ -154,63 +90,30 @@ void XWaxDVS::operator()(halp::tick_flicks tk)
     outputs.timecode = -1;
     outputs.quality = 0.0;
     outputs.valid = false;
+    clock_out.valid = false;
     return;
   }
 
-  // We need at least 2 channels (stereo) for timecode decoding
-  const int channels = inputs.audio.channels;
-  if(channels < 2 || frames <= 0)
-  {
-    outputs.speed = 0.0;
-    outputs.tempo = 0.0;
-    outputs.position = 0.0;
-    outputs.timecode = -1;
-    outputs.quality = 0.0;
-    outputs.valid = false;
-    return;
-  }
-
-  // Resize work buffer if needed (stereo interleaved)
-  const size_t required_size = static_cast<size_t>(frames) * 2;
-  if(m_work_buffer.size() < required_size)
-  {
-    m_work_buffer.resize(required_size);
-  }
-
-  // Get channel pointers
-  auto left_channel = inputs.audio.channel(0, frames);
-  auto right_channel = inputs.audio.channel(1, frames);
-
-  // Convert double samples to signed 16-bit shorts (interleaved stereo)
-  // xwax expects samples in the full range of signed short (-32768 to 32767)
-  constexpr double SAMPLE_SCALE = 32767.0;
-
-  for(int i = 0; i < frames; ++i)
-  {
-    // Get samples and scale to 16-bit range
-    double left_sample = left_channel[i] * SAMPLE_SCALE;
-    double right_sample = right_channel[i] * SAMPLE_SCALE;
-
-    // Clamp to valid range
-    left_sample = std::clamp(left_sample, -32768.0, 32767.0);
-    right_sample = std::clamp(right_sample, -32768.0, 32767.0);
-
-    // Interleave into work buffer
-    m_work_buffer[i * 2] = static_cast<signed short>(left_sample);
-    m_work_buffer[i * 2 + 1] = static_cast<signed short>(right_sample);
-  }
-
-  // Submit samples to xwax timecoder
-  timecoder_submit(m_timecoder, m_work_buffer.data(), static_cast<size_t>(frames));
-
-  // Get pitch (speed) from the timecoder
-  const double pitch = timecoder_get_pitch(m_timecoder);
+  const auto reading = m_decoder.decode(
+      inputs.audio.channel(0, frames).data(), inputs.audio.channel(1, frames).data(),
+      frames);
+  const double pitch = reading.pitch;
   outputs.speed = pitch;
   outputs.tempo = pitch * inputs.tempo;
 
+  {
+    const auto s = dvs_decoder::clock(
+        reading, inputs.leadin.value,
+        tk.host_time_ns + int64_t(double(frames) / m_setup.rate * 1e9));
+    clock_out.valid = s.valid;
+    clock_out.running = s.running;
+    clock_out.position = s.position;
+    clock_out.speed = s.speed;
+    clock_out.host_ns = s.host_ns;
+  }
+
   // Get position from the timecoder
-  double when = 0.0;
-  const signed int position_ms = timecoder_get_position(m_timecoder, &when);
+  const signed int position_ms = reading.position_ms;
 
   if(position_ms >= 0)
   {
