@@ -41,7 +41,7 @@ bool ltc_decoder::prepare(
   m_in_position = 0;
   m_has_last = false;
   m_second = -1;
-  m_max_frame = 0;
+  m_last_frame = 0;
   m_detected_fps = 0;
   if(sample_rate <= 1.)
     return false;
@@ -72,17 +72,15 @@ bool ltc_decoder::read(int64_t start, int64_t host_ns, ltc_frame& out) noexcept
   ltc_frame_to_time(&tc, &f.ltc, 0);
 
   const int second = tc.hours * 3600 + tc.mins * 60 + tc.secs;
-  if(!f.reverse)
+  if(m_second >= 0)
   {
-    if(second == m_second + 1 && m_second >= 0)
-      m_detected_fps = m_max_frame + 1;
-    if(second != m_second)
-    {
-      m_second = second;
-      m_max_frame = 0;
-    }
-    m_max_frame = std::max<int>(m_max_frame, tc.frame);
+    if(second == m_second + 1 && tc.frame == 0)
+      m_detected_fps = m_last_frame + 1;
+    else if(second == m_second - 1 && m_last_frame == 0)
+      m_detected_fps = tc.frame + 1;
   }
+  m_second = second;
+  m_last_frame = tc.frame;
   auto rate = m_rate ? *m_rate : detect(f.ltc, m_detected_fps);
   if(f.ltc.dfbit && ossia::sync::nominal_fps(rate) == 30)
     rate = ossia::sync::frame_rate::fps_29_97df;
@@ -93,20 +91,30 @@ bool ltc_decoder::read(int64_t start, int64_t host_ns, ltc_frame& out) noexcept
   out.drop_frame = f.ltc.dfbit != 0;
   out.volume_dbfs = f.volume;
 
-  const int64_t count = ossia::sync::to_frame_count(t);
-  const bool running
-      = !out.reverse && m_has_last && count == ossia::sync::to_frame_count(m_last) + 1;
+  auto previous = m_last;
+  previous.rate = rate;
+  const int64_t step = out.reverse ? -1 : 1;
+  const bool consecutive = m_has_last
+                           && ossia::sync::to_frame_count(t)
+                                  == ossia::sync::to_frame_count(previous) + step;
   m_last = t;
   m_has_last = true;
 
   const double fps = ossia::sync::exact_fps(rate);
   auto& s = out.sample;
   s = {};
-  s.valid = !out.reverse;
-  s.running = running;
+  s.valid = true;
+  s.running = true;
   s.domain = ossia::sync::time_domain::seconds;
   s.rate = rate;
-  s.position = ossia::sync::to_seconds(t) + 1. / fps;
+  s.position = ossia::sync::to_seconds(t) + (out.reverse ? 0. : 1. / fps);
+  const double measured = consecutive && m_last_end >= 0
+                              ? double(f.off_end - m_last_end)
+                              : double(f.off_end - f.off_start);
+  s.speed = measured > 0. ? (m_sample_rate / fps) / measured : 1.;
+  if(out.reverse)
+    s.speed = -s.speed;
+  m_last_end = f.off_end;
   s.host_ns = host_ns + int64_t(double(f.off_end + 1 - start) / m_sample_rate * 1e9);
   return true;
 }

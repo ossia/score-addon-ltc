@@ -60,10 +60,11 @@ private:
   double m_sample_rate{};
   std::optional<ossia::sync::frame_rate> m_rate;
   int64_t m_in_position{};
+  int64_t m_last_end{-1};
   ossia::sync::smpte_time m_last{};
   bool m_has_last{};
   int m_second{-1};
-  int m_max_frame{};
+  int m_last_frame{};
   int m_detected_fps{};
 };
 }
