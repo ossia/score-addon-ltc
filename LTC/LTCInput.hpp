@@ -6,6 +6,7 @@
 
 #include <halp/audio.hpp>
 #include <halp/clock.hpp>
+#include <halp/follow.hpp>
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
 
@@ -70,6 +71,8 @@ struct LTCInput
     {
       void update(LTCInput& self) { self.reinit_decoder(); }
     } queue_size;
+
+    halp::follow_controls interval_drive;
   } inputs;
 
   struct
