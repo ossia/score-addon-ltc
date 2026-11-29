@@ -54,7 +54,7 @@ bool ltc_encoder::prepare(
   if(!m_encoder)
     return false;
   ltc_encoder_set_volume(m_encoder, level_dbfs);
-  m_frame.reserve(ltc_encoder_get_buffersize(m_encoder));
+  m_byte_samples.reserve(ltc_encoder_get_buffersize(m_encoder));
   set_rate(rate);
   return true;
 }
@@ -65,58 +65,79 @@ void ltc_encoder::set_rate(ossia::sync::frame_rate rate) noexcept
   if(m_encoder)
     ltc_encoder_reinit(
         m_encoder, m_sample_rate, ossia::sync::exact_fps(rate), standard(rate), 0);
+  m_loaded_frame = -1;
   m_running = false;
 }
 
 double ltc_encoder::position() const noexcept
 {
-  const double fps = ossia::sync::exact_fps(m_rate);
-  return double(m_frame_index) / fps
-         + (double(m_frame_pos) - double(m_silence)) / m_sample_rate;
+  return m_position;
 }
 
-void ltc_encoder::encode_frame() noexcept
+void ltc_encoder::encode_byte(double speed) noexcept
 {
-  ltc_encoder_encode_frame(m_encoder);
+  const bool forward = speed > 0.;
+  const int64_t index = forward ? m_boundary : m_boundary - 1;
+  if(index < 0)
+  {
+    m_byte_samples.clear();
+    m_byte_pos = 0;
+    return;
+  }
+  const int64_t frame = index / 10;
+  if(frame != m_loaded_frame)
+  {
+    auto tc = to_ltc(ossia::sync::from_frame_count(frame, m_rate));
+    ltc_encoder_set_timecode(m_encoder, &tc);
+    m_loaded_frame = frame;
+  }
+  ltc_encoder_encode_byte(m_encoder, int(index % 10), 1. / speed);
   ltcsnd_sample_t* buf{};
   const int len = ltc_encoder_get_bufferptr(m_encoder, &buf, 1);
-  const auto n = std::min<std::size_t>(std::max(len, 0), m_frame.capacity());
-  m_frame.resize(n);
+  const auto n = std::min<std::size_t>(std::max(len, 0), m_byte_samples.capacity());
+  m_byte_samples.resize(n);
   for(std::size_t i = 0; i < n; i++)
-    m_frame[i] = (float(buf[i]) - 128.f) / 127.f;
-  m_frame_pos = 0;
+    m_byte_samples[i] = (float(buf[i]) - 128.f) / 127.f;
+  m_byte_pos = 0;
+  m_boundary += forward ? 1 : -1;
 }
 
-void ltc_encoder::locate(double seconds) noexcept
+void ltc_encoder::locate(double seconds, double speed) noexcept
 {
   if(!m_encoder)
     return;
-  const double fps = ossia::sync::exact_fps(m_rate);
+  const double bytes_per_second = 10. * ossia::sync::exact_fps(m_rate);
   const double pos = std::max(seconds, 0.);
-  m_frame_index = int64_t(std::ceil(pos * fps - 1e-9));
-  m_silence = int64_t(std::llround((double(m_frame_index) / fps - pos) * m_sample_rate));
-
-  auto tc = to_ltc(ossia::sync::from_frame_count(m_frame_index, m_rate));
-  ltc_encoder_set_timecode(m_encoder, &tc);
-  encode_frame();
+  const double at = pos * bytes_per_second;
+  const bool forward = speed >= 0.;
+  m_boundary = int64_t(forward ? std::ceil(at - 1e-9) : std::floor(at + 1e-9));
+  const double gap = std::abs(double(m_boundary) - at) / bytes_per_second;
+  const double v = std::max(std::abs(speed), min_speed);
+  m_silence = int64_t(std::llround(gap / v * m_sample_rate));
+  m_byte_samples.clear();
+  m_byte_pos = 0;
+  m_position = pos;
   m_running = true;
 }
 
-float ltc_encoder::next() noexcept
+float ltc_encoder::next(double speed) noexcept
 {
   if(!m_running)
     return 0.f;
+  if(std::abs(speed) < min_speed)
+    return 0.f;
+  m_position += speed / m_sample_rate;
   if(m_silence > 0)
   {
     m_silence--;
     return 0.f;
   }
-  if(m_frame_pos >= m_frame.size())
+  if(m_byte_pos >= m_byte_samples.size())
   {
-    m_frame_index++;
-    ltc_encoder_inc_timecode(m_encoder);
-    encode_frame();
+    encode_byte(speed);
+    if(m_byte_samples.empty())
+      return 0.f;
   }
-  return m_frame_pos < m_frame.size() ? m_frame[m_frame_pos++] : 0.f;
+  return m_byte_samples[m_byte_pos++];
 }
 }

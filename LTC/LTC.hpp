@@ -54,6 +54,7 @@ private:
 
   ltc_encoder m_encoder;
   double m_offset{};
+  double m_sample_rate{};
   int64_t m_next_flicks{-1};
 };
 }

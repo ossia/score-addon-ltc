@@ -57,7 +57,14 @@ struct LTCInput
     } offset;
 
     halp::combobox_t<"Output Format", OutputFormat> format{OutputFormat::Seconds};
-    halp::combobox_t<"Framerate", FrameRate> framerate{FrameRate::Auto};
+    struct : halp::combobox_t<"Framerate", FrameRate>
+    {
+      struct range
+      {
+        std::string_view values[5]{"24", "25", "29.97", "30", "Auto"};
+        FrameRate init{FrameRate::Auto};
+      };
+    } framerate{{{FrameRate::Auto}}};
 
     struct : halp::spinbox_i32<"Queue Size", halp::irange{8, 256, 32}>
     {
@@ -181,7 +188,7 @@ struct LTCInput
     clock_out.valid = fresh && m_last.sample.valid;
     clock_out.running = m_last.sample.running;
     clock_out.position = m_last.sample.position + offset;
-    clock_out.speed = 1.;
+    clock_out.speed = m_last.sample.speed;
     clock_out.host_ns = m_last.sample.host_ns;
   }
 

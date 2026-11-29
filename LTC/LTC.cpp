@@ -21,6 +21,7 @@ ossia::sync::frame_rate LTCGenerator::frame_rate() const noexcept
 
 void LTCGenerator::prepare(halp::setup setup)
 {
+  m_sample_rate = setup.rate;
   m_encoder.prepare(setup.rate, frame_rate(), -3.);
   m_next_flicks = -1;
 }
@@ -42,13 +43,16 @@ void LTCGenerator::operator()(halp::tick_flicks tk)
     m_encoder.set_rate(r);
   const double offset = inputs.offset.value;
   const double at = tk.start_in_flicks / 705'600'000. + offset;
+  const double played = (tk.end_in_flicks - tk.start_in_flicks) / 705'600'000.;
+  const double real = m_sample_rate > 0. ? tk.frames / m_sample_rate : 0.;
+  const double speed = real > 0. ? played / real : 1.;
   const double fps = ossia::sync::exact_fps(m_encoder.rate());
   if(!m_encoder.running() || tk.start_in_flicks != m_next_flicks || offset != m_offset
-     || std::abs(m_encoder.position() - at) > 1. / fps)
-    m_encoder.locate(at);
+     || std::abs(m_encoder.position() - at) > 2. / fps)
+    m_encoder.locate(at, speed);
   m_offset = offset;
   m_next_flicks = tk.end_in_flicks;
 
-  m_encoder.generate(out, tk.frames);
+  m_encoder.generate(out, tk.frames, speed);
 }
 }

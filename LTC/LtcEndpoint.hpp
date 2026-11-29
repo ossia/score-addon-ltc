@@ -58,8 +58,8 @@ public:
 protected:
   //! `host_ns`: when the first frame came in
   void decode(const float* data, int frames, int64_t host_ns, double sample_rate) noexcept;
-  void locate(double seconds) noexcept;
-  void generate(int frames) noexcept;
+  void locate(double seconds, double speed) noexcept;
+  void generate(int frames, double speed) noexcept;
 
   ltc_endpoint_options m_opts;
   double m_sample_rate{};

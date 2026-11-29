@@ -82,6 +82,9 @@ if(AVND_ADDON_SCORE AND TARGET score_plugin_sync)
       SOURCES tests/LtcInputTest.cpp LTC/LtcDecoder.cpp LTC/LtcEncoder.cpp
               LTC/LtcEndpoint.cpp
       LIBS ltc_deps ossia)
+    score_add_test(score_addon_ltc_varispeed
+      SOURCES tests/LtcVarispeedTest.cpp LTC/LTC.cpp LTC/LtcDecoder.cpp LTC/LtcEncoder.cpp
+      LIBS ltc_deps ossia)
     score_add_test(score_addon_ltc_generator
       SOURCES tests/LtcGeneratorTest.cpp LTC/LTC.cpp LTC/LtcDecoder.cpp LTC/LtcEncoder.cpp
       LIBS ltc_deps ossia)

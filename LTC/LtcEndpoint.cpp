@@ -53,20 +53,19 @@ void ltc_endpoint::decode(
     const float* data, int frames, int64_t host_ns, double) noexcept
 {
   m_decoder.decode(data, frames, host_ns, [this](const ltc_frame& f) {
-    if(!f.reverse)
-      publish(f.sample);
+    publish(f.sample);
   });
 }
 
-void ltc_endpoint::locate(double seconds) noexcept
+void ltc_endpoint::locate(double seconds, double speed) noexcept
 {
-  m_encoder.locate(seconds);
+  m_encoder.locate(seconds, speed);
 }
 
-void ltc_endpoint::generate(int frames) noexcept
+void ltc_endpoint::generate(int frames, double speed) noexcept
 {
   frames = std::clamp(frames, 0, max_block);
-  m_encoder.generate(m_out.data(), frames);
+  m_encoder.generate(m_out.data(), frames, speed);
   m_out_frames = frames;
 }
 
@@ -82,10 +81,12 @@ void ltc_endpoint::send(
     return;
   }
   const double fps = ossia::sync::exact_fps(m_opts.rate);
+  const double real = tick.rate > 0. && tick.frames > 0 ? tick.frames / tick.rate : 0.;
+  const double speed = real > 0. ? (after.seconds - before.seconds) / real : 1.;
   if(!m_encoder.running()
-     || std::abs(m_encoder.position() - (before.seconds + m_opts.offset)) > 1. / fps)
-    locate(before.seconds + m_opts.offset);
-  generate(tick.frames);
+     || std::abs(m_encoder.position() - (before.seconds + m_opts.offset)) > 2. / fps)
+    locate(before.seconds + m_opts.offset, speed);
+  generate(tick.frames, speed);
 }
 
 void ltc_endpoint::transport(
@@ -101,8 +102,8 @@ void ltc_endpoint::transport(
   }
   // `at` is where the tick ended; the samples start where it started
   const double tick_seconds = tick.rate > 0. ? tick.frames / tick.rate : 0.;
-  locate(at.seconds - tick_seconds + m_opts.offset);
-  generate(tick.frames);
+  locate(at.seconds - tick_seconds + m_opts.offset, 1.);
+  generate(tick.frames, 1.);
 }
 
 void ltc_endpoint::audio_out(
