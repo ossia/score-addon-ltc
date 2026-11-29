@@ -6,6 +6,7 @@
 
 #include <halp/audio.hpp>
 #include <halp/clock.hpp>
+#include <halp/follow.hpp>
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
 
@@ -79,6 +80,8 @@ struct XWaxDVS
     halp::knob_f32<"Lead-in", halp::range{0.f, 60.f, 0.f}> leadin;
     halp::spinbox_f32<"Tempo", halp::range{0.f, 300.f, 120.f}> tempo;
     halp::combobox_t<"Output Format", OutputFormat> format{OutputFormat::Seconds};
+
+    halp::follow_controls interval_drive;
   } inputs;
 
   struct
