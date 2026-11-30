@@ -154,6 +154,8 @@ void ltc_bridge_endpoint::audio_in(
   m_tick = tick;
   m_out_frames = 0;
   prepare(tick.rate);
+  if(m_in && m_opts.receive && tick.paused)
+    m_in->pump(tick.frames);
 }
 
 void ltc_bridge_endpoint::input(
