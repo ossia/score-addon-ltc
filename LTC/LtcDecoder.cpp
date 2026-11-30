@@ -40,6 +40,7 @@ bool ltc_decoder::prepare(
   m_rate = rate;
   m_in_position = 0;
   m_has_last = false;
+  m_has_candidate = false;
   m_second = -1;
   m_last_frame = 0;
   m_detected_fps = 0;
@@ -65,9 +66,18 @@ void ltc_decoder::write(const double* data, int frames) noexcept
 bool ltc_decoder::read(int64_t start, int64_t host_ns, ltc_frame& out) noexcept
 {
   LTCFrameExt f;
-  if(ltc_decoder_read(m_decoder, &f) <= 0)
-    return false;
+  for(;;)
+  {
+    if(ltc_decoder_read(m_decoder, &f) <= 0)
+      return false;
+    if(accept(f, start, host_ns, out))
+      return true;
+  }
+}
 
+bool ltc_decoder::accept(
+    LTCFrameExt& f, int64_t start, int64_t host_ns, ltc_frame& out) noexcept
+{
   SMPTETimecode tc;
   ltc_frame_to_time(&tc, &f.ltc, 0);
 
@@ -94,9 +104,23 @@ bool ltc_decoder::read(int64_t start, int64_t host_ns, ltc_frame& out) noexcept
   auto previous = m_last;
   previous.rate = rate;
   const int64_t step = out.reverse ? -1 : 1;
-  const bool consecutive = m_has_last
-                           && ossia::sync::to_frame_count(t)
-                                  == ossia::sync::to_frame_count(previous) + step;
+  const int64_t n = ossia::sync::to_frame_count(t);
+  const int64_t last = ossia::sync::to_frame_count(previous);
+  int frames_since = 0;
+  if(m_has_last && n == last + step)
+    frames_since = 1;
+  else if(m_has_last && n == last + 2 * step)
+    frames_since = 2;
+  if(m_has_last && frames_since == 0)
+  {
+    const bool confirmed = m_has_candidate && n == m_candidate + step;
+    m_candidate = n;
+    m_has_candidate = true;
+    if(!confirmed)
+      return false;
+  }
+  m_has_candidate = false;
+  const bool consecutive = frames_since > 0;
   m_last = t;
   m_has_last = true;
 
@@ -109,7 +133,7 @@ bool ltc_decoder::read(int64_t start, int64_t host_ns, ltc_frame& out) noexcept
   s.rate = rate;
   s.position = ossia::sync::to_seconds(t) + (out.reverse ? 0. : 1. / fps);
   const double measured = consecutive && m_last_end >= 0
-                              ? double(f.off_end - m_last_end)
+                              ? double(f.off_end - m_last_end) / frames_since
                               : double(f.off_end - f.off_start);
   s.speed = measured > 0. ? (m_sample_rate / fps) / measured : 1.;
   if(out.reverse)

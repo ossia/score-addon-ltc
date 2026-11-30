@@ -251,3 +251,30 @@ TEST_CASE("an interval follows LTC through a jump, a stop and a restart", "[ltc]
   CHECK(std::abs(r.follower_itv.seconds() - r.timeline) < 1. / fps);
   CHECK(r.follow.speed() == Catch::Approx(1.).epsilon(0).margin(0.01));
 }
+
+TEST_CASE("an interval follows LTC that stops and comes back backwards elsewhere", "[ltc][varispeed]")
+{
+  rig r{3600., ao::LTCInput::FrameRate::FPS_25};
+  r.following = true;
+  const double dt = block / rate;
+  for(double t = 0.; t < 3.; t += dt)
+    r.step(0.5);
+  for(double t = 0.; t < 3.; t += dt)
+    r.step(0.);
+
+  // Backwards from 19 s further on
+  r.timeline += 19.;
+  const auto before = r.follower_itv.itv->relocations();
+  double worst = 0.;
+  double t = 0.;
+  for(; t < 3.; t += dt)
+  {
+    r.step(-1.);
+    if(t > 0.5)
+      worst = std::max(worst, std::abs(r.follower_itv.seconds() - r.timeline));
+  }
+  CAPTURE(worst, r.follower_itv.itv->relocations() - before);
+  CHECK(worst < 2. / fps);
+  CHECK(r.follower_itv.itv->relocations() - before <= 2);
+  CHECK(r.follow.speed() == Catch::Approx(-1.).epsilon(0).margin(0.02));
+}

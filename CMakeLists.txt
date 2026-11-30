@@ -88,6 +88,9 @@ if(AVND_ADDON_SCORE AND TARGET score_plugin_sync)
     score_add_test(score_addon_ltc_generator
       SOURCES tests/LtcGeneratorTest.cpp LTC/LTC.cpp LTC/LtcDecoder.cpp LTC/LtcEncoder.cpp
       LIBS ltc_deps ossia)
+    score_add_test(score_addon_ltc_decoder
+      SOURCES tests/LtcDecoderTest.cpp LTC/LtcDecoder.cpp
+      LIBS ltc_deps ossia)
     score_add_test(score_addon_ltc_dvs_clock
       SOURCES tests/DvsClockTest.cpp LTC/DvsDecoder.cpp LTC/DvsEndpoint.cpp LTC/XWax.cpp
       LIBS ltc_deps ossia)
