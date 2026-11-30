@@ -7,6 +7,7 @@
 
 #include <catch2/catch_all.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <vector>
@@ -135,6 +136,62 @@ TEST_CASE("a record played fast gives its speed with its position", "[dvs][sync]
   REQUIRE(s.valid);
   CHECK(s.speed == Catch::Approx(1.25).margin(0.01));
   CHECK(std::abs(s.position_at(now) - (10. + played * 1.25)) < 0.01);
+}
+
+TEST_CASE("a record played off its speed is read all along", "[dvs][sync]")
+{
+  for(double speed : {0.92, 1.08})
+  {
+    INFO("speed " << speed);
+    ao::dvs_endpoint ep{{.input_channel = 0, .vinyl = "serato_2a"}};
+    REQUIRE(ep.prepare(serato::rate));
+    serato vinyl{10., speed};
+    int64_t now = 1'000'000'000;
+    double played = play(ep, vinyl, 0.5, now);
+    for(int i = 0; i < 50; i++)
+    {
+      played += play(ep, vinyl, 0.1, now);
+      const auto s = ep.source();
+      INFO("after " << played << " s");
+      REQUIRE(s.running);
+      CHECK(s.speed == Catch::Approx(speed).margin(0.01));
+      CHECK(std::abs(s.position_at(now) - (10. + played * speed)) < 0.01);
+    }
+  }
+}
+
+TEST_CASE("a record played backwards gives its speed and position", "[dvs][sync]")
+{
+  constexpr int block = 512;
+  const int n = int(4. * serato::rate / block) * block;
+  std::vector<float> l(n), r(n);
+  serato vinyl{20., 1.};
+  vinyl.fill(l.data(), r.data(), n);
+  std::reverse(l.begin(), l.end());
+  std::reverse(r.begin(), r.end());
+
+  ao::dvs_endpoint ep{{.input_channel = 0, .vinyl = "serato_2a"}};
+  REQUIRE(ep.prepare(serato::rate));
+  int64_t now = 1'000'000'000;
+  for(int i = 0; i < n; i += block)
+  {
+    const float* chans[2]{l.data() + i, r.data() + i};
+    ossia::audio_tick_state st;
+    st.inputs = const_cast<float**>(chans);
+    st.n_in = 2;
+    st.frames = block;
+    ep.audio_in(st, {now, block, serato::rate});
+    now += int64_t(block / serato::rate * 1e9);
+    if(i >= n / 4)
+    {
+      const auto s = ep.source();
+      const double played = double(i + block) / serato::rate;
+      INFO("after " << played << " s");
+      REQUIRE(s.running);
+      CHECK(s.speed == Catch::Approx(-1.).margin(0.01));
+      CHECK(std::abs(s.position_at(now) - (24. - played)) < 0.01);
+    }
+  }
 }
 
 #include <LTC/XWax.hpp>
