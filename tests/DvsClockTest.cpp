@@ -3,6 +3,8 @@
 
 #include <LTC/DvsEndpoint.hpp>
 
+#include <ossia/audio/audio_bridge.hpp>
+
 #include <timecoder.h>
 
 #include <catch2/catch_all.hpp>
@@ -192,6 +194,56 @@ TEST_CASE("a record played backwards gives its speed and position", "[dvs][sync]
       CHECK(std::abs(s.position_at(now) - (24. - played)) < 0.01);
     }
   }
+}
+
+TEST_CASE("control vinyl on another sound card is read all along", "[dvs][sync]")
+{
+  for(double speed : {1., 1.08})
+    for(double drift : {-200e-6, 200e-6})
+    {
+      INFO("speed " << speed << " drift " << drift);
+      constexpr int block = 512;
+      auto bridge = std::make_shared<ossia::audio_bridge>();
+      bridge->prepare(2, serato::rate, serato::rate, block, block, {});
+      ao::dvs_endpoint ep{{.input_channel = 0, .vinyl = "serato_2a"}, bridge};
+      REQUIRE(ep.prepare(serato::rate));
+      ep.attach();
+
+      serato vinyl{10., speed};
+      std::vector<float> l(block), r(block);
+      const float* chans[2]{l.data(), r.data()};
+      const double writer_period = block / (serato::rate * (1. + drift));
+      const double reader_period = block / serato::rate;
+      double next_write = 0., next_read = 0.0013;
+      uint32_t jitter = 1;
+      int reads = 0, stopped = 0;
+      while(next_read < 6.)
+      {
+        if(next_write <= next_read)
+        {
+          vinyl.fill(l.data(), r.data(), block);
+          bridge->write(std::span<const float* const>(chans, 2), block);
+          jitter = jitter * 1664525u + 1013904223u;
+          next_write += writer_period + (int((jitter >> 8) % 2000) - 1000) * 1e-6;
+        }
+        else
+        {
+          const auto ns = int64_t(next_read * 1e9) + 1'000'000'000;
+          ossia::audio_tick_state st;
+          st.frames = block;
+          ep.audio_in(st, {.host_ns = ns, .frames = block, .rate = serato::rate, .paused = true});
+          next_read += reader_period;
+          if(next_read > 1.)
+          {
+            reads++;
+            if(!ep.source().running)
+              stopped++;
+          }
+        }
+      }
+      CHECK(reads > 400);
+      CHECK(stopped == 0);
+    }
 }
 
 #include <LTC/XWax.hpp>
