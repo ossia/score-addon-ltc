@@ -41,7 +41,11 @@ void dvs_endpoint::audio_in(
 {
   m_tick = tick;
   if(m_in)
+  {
+    if(tick.paused)
+      m_in->pump(int(st.frames));
     return;
+  }
   const int ch = m_opts.input_channel;
   if(ch < 0 || ch + 1 >= st.n_in || !st.inputs[ch] || !st.inputs[ch + 1])
     return;

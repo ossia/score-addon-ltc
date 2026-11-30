@@ -118,15 +118,21 @@ struct bridge_loopback
 
   int64_t now_ns() const { return int64_t(double(ticks) * block / rate * 1e9); }
 
+  //! The engine stopped on the receiving side: nothing reads its input bridge
+  bool input_paused{};
+
   void tick(double seconds, bool running)
   {
     const tick_info info{now_ns(), block, rate};
     ossia::audio_tick_state st;
     st.frames = block;
-    rx.audio_in(st, info);
+    tick_info rx_info = info;
+    rx_info.paused = input_paused;
+    rx.audio_in(st, rx_info);
     tx.audio_in(st, info);
 
-    in_param.pre_tick(block);
+    if(!input_paused)
+      in_param.pre_tick(block);
     out_param.post_tick(block);
 
     float* ptrs[2]{l.data(), r.data()};
@@ -227,6 +233,15 @@ TEST_CASE("LTC through a bridged device is read back where the timeline is", "[l
     end = l.play(300., 1.);
     check_locked(l, end, 0., fps);
   }
+}
+
+TEST_CASE("LTC through a bridged device is read while the engine is stopped", "[ltc][sync]")
+{
+  // A timeline waiting to chase it: the engine does not run the device
+  bridge_loopback l{frame_rate::fps_25};
+  l.input_paused = true;
+  const double end = l.play(10., 2.);
+  check_locked(l, end, 0., frame_rate::fps_25);
 }
 
 TEST_CASE("a bridged LTC endpoint lets go of its bridges", "[ltc][sync]")
