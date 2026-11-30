@@ -7,6 +7,7 @@
 #include <optional>
 
 struct LTCDecoder;
+struct LTCFrameExt;
 
 namespace ao
 {
@@ -55,6 +56,7 @@ private:
   void write(const float* data, int frames) noexcept;
   void write(const double* data, int frames) noexcept;
   bool read(int64_t start, int64_t host_ns, ltc_frame& out) noexcept;
+  bool accept(LTCFrameExt& f, int64_t start, int64_t host_ns, ltc_frame& out) noexcept;
 
   LTCDecoder* m_decoder{};
   double m_sample_rate{};
@@ -63,6 +65,9 @@ private:
   int64_t m_last_end{-1};
   ossia::sync::smpte_time m_last{};
   bool m_has_last{};
+  //! A frame away from the last one: kept until the next one confirms it
+  int64_t m_candidate{};
+  bool m_has_candidate{};
   int m_second{-1};
   int m_last_frame{};
   int m_detected_fps{};
