@@ -3,6 +3,8 @@
 
 #include <timecoder.h>
 
+#include <cmath>
+
 namespace ao
 {
 dvs_decoder::dvs_decoder()
@@ -52,6 +54,9 @@ dvs_reading dvs_decoder::submit(int frames) noexcept
   timecoder_submit(m_timecoder, m_pcm.data(), std::size_t(frames));
   d.pitch = timecoder_get_pitch(m_timecoder);
   d.position_ms = timecoder_get_position(m_timecoder, &d.when);
+  if(d.position_ms >= 0 && !m_timecoder->forwards)
+    d.position_ms -= int(std::lround(
+        (m_def->bits - 1) * 1000. / (m_def->resolution * m_timecoder->speed)));
   return d;
 }
 
