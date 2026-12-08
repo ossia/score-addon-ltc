@@ -1,115 +1,58 @@
 #include "LTC.hpp"
 
-#include <cassert>
-#include <cstdlib>
+#include <algorithm>
+#include <cmath>
 
 namespace ao
 {
 
-void LTCGenerator::prepare(halp::setup setup)
+ossia::sync::frame_rate LTCGenerator::frame_rate() const noexcept
 {
-  this->setup = setup;
-  update();
-}
-
-void LTCGenerator::update()
-{
-  if(setup.rate <= 1)
-  {
-    if(m_encoder)
-    {
-      ltc_encoder_free(m_encoder);
-      m_encoder = nullptr;
-    }
-    return;
-  }
-
-  double fps = 30.;
   switch(inputs.rate)
   {
-    case LTC_TV_STANDARD::LTC_TV_525_60:
-    case LTC_TV_STANDARD::LTC_TV_1125_60:
-      fps = 30.;
-      break;
     case LTC_TV_STANDARD::LTC_TV_625_50:
-      fps = 25.;
-      break;
+      return ossia::sync::frame_rate::fps_25;
     case LTC_TV_STANDARD::LTC_TV_FILM_24:
-      fps = 24.;
-      break;
+      return ossia::sync::frame_rate::fps_24;
+    default:
+      return ossia::sync::frame_rate::fps_30;
   }
-
-  if(!m_encoder)
-  {
-    m_encoder = ltc_encoder_create(setup.rate, fps, inputs.rate, 0);
-    assert(m_encoder);
-  }
-  else
-  {
-    ltc_encoder_reinit(m_encoder, setup.rate, fps, inputs.rate, 0);
-    assert(m_encoder);
-  }
-
-  {
-    auto cur_seconds = m_current_flicks / 705'600'000.;
-    auto smpte_offset = this->inputs.offset;
-    auto offset = int64_t(cur_seconds + smpte_offset);
-    const int days = std::div((long long)offset, (long long)86400).quot;
-    offset -= days * 86400;
-    const int hours = std::div((long long)offset, (long long)3600).quot;
-    offset -= hours * 3600;
-    const int minutes = std::div((long long)offset, (long long)60).quot;
-    offset -= minutes * 60;
-    const int seconds = offset;
-
-    SMPTETimecode st{
-        .timezone = "+0000",
-        .years = 0,
-        .months = 0,
-        .days = 0,
-        .hours = (uint8_t)hours,
-        .mins = (uint8_t)minutes,
-        .secs = (uint8_t)seconds,
-        .frame = 0};
-    ltc_encoder_set_timecode(m_encoder, &st);
-  }
-
-  m_buffer = boost::circular_buffer<uint8_t>(ltc_encoder_get_buffersize(m_encoder) * 16);
 }
 
-LTCGenerator::~LTCGenerator()
+void LTCGenerator::prepare(halp::setup setup)
 {
-  ltc_encoder_free(m_encoder);
+  m_sample_rate = setup.rate;
+  m_encoder.prepare(setup.rate, frame_rate(), -3.);
+  m_next_flicks = -1;
 }
 
 void LTCGenerator::operator()(halp::tick_flicks tk)
 {
-  if(!m_encoder)
+  auto* out = outputs.audio.channel;
+  if(!out)
     return;
-
-  m_current_flicks = tk.start_in_flicks;
-  // FIXME handle transport
-  // FIXME handle live framerate chagne
-  for(int frame = 0; frame < tk.frames; ++frame)
+  if(!m_encoder.prepared() || tk.end_in_flicks == tk.start_in_flicks)
   {
-    while(m_buffer.empty())
-    {
-      ltc_encoder_encode_byte(m_encoder, m_current_byte, 120. / tk.tempo);
-      if(++m_current_byte == 10)
-      {
-        ltc_encoder_inc_timecode(m_encoder);
-        m_current_byte = 0;
-      }
-
-      ltcsnd_sample_t* buf{};
-      int len = ltc_encoder_get_bufferptr(m_encoder, &buf, true);
-      for(int i = 0; i < len; i++)
-        m_buffer.push_back(buf[i]);
-    }
-
-    ltcsnd_sample_t data = m_buffer.front();
-    m_buffer.pop_front();
-    outputs.audio[frame] = (data / 127.f) - 1.f;
+    m_encoder.stop();
+    std::fill_n(out, tk.frames, 0.);
+    m_next_flicks = -1;
+    return;
   }
+
+  if(const auto r = frame_rate(); r != m_encoder.rate())
+    m_encoder.set_rate(r);
+  const double offset = inputs.offset.value;
+  const double at = tk.start_in_flicks / 705'600'000. + offset;
+  const double played = (tk.end_in_flicks - tk.start_in_flicks) / 705'600'000.;
+  const double real = m_sample_rate > 0. ? tk.frames / m_sample_rate : 0.;
+  const double speed = real > 0. ? played / real : 1.;
+  const double fps = ossia::sync::exact_fps(m_encoder.rate());
+  if(!m_encoder.running() || tk.start_in_flicks != m_next_flicks || offset != m_offset
+     || std::abs(m_encoder.position() - at) > 2. / fps)
+    m_encoder.locate(at, speed);
+  m_offset = offset;
+  m_next_flicks = tk.end_in_flicks;
+
+  m_encoder.generate(out, tk.frames, speed);
 }
 }

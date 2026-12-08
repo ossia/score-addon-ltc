@@ -51,17 +51,51 @@ avnd_addon_init(NAME score_addon_ltc)
 avnd_addon_object(
   BASE score_addon_ltc C_NAME ltc_generator CLASS LTCGenerator NAMESPACE ao
   DEPENDENCIES ltc_deps
-  SOURCES LTC/LTC.hpp LTC/LTC.cpp)
+  SOURCES LTC/LTC.hpp LTC/LTC.cpp LTC/LtcEncoder.hpp LTC/LtcEncoder.cpp)
 
 avnd_addon_object(
   BASE score_addon_ltc C_NAME avnd_xwax_dvs CLASS XWaxDVS NAMESPACE ao
   DEPENDENCIES ltc_deps
-  SOURCES LTC/XWax.hpp LTC/XWax.cpp)
+  SOURCES LTC/XWax.hpp LTC/XWax.cpp LTC/DvsDecoder.hpp LTC/DvsDecoder.cpp)
 
 avnd_addon_object(
   BASE score_addon_ltc C_NAME ltc_input CLASS LTCInput NAMESPACE ao
   DEPENDENCIES ltc_deps
-  SOURCES LTC/LTCInput.hpp)
+  SOURCES LTC/LTCInput.hpp LTC/LtcDecoder.hpp LTC/LtcDecoder.cpp)
+
+# The LTC sync endpoint: score's audio device sends and receives timecode
+if(AVND_ADDON_SCORE AND TARGET score_plugin_sync)
+  target_sources(score_addon_ltc PRIVATE
+    LTC/LtcEndpoint.hpp LTC/LtcEndpoint.cpp
+    LTC/DvsEndpoint.hpp LTC/DvsEndpoint.cpp
+    LTC/LtcSyncFactory.hpp LTC/LtcSyncFactory.cpp)
+  target_link_libraries(score_addon_ltc PRIVATE ltc_deps score_plugin_sync score_plugin_audio)
+  string(APPEND AVND_ADDITIONAL_CLASSES "#include <LTC/LtcSyncFactory.hpp>\n")
+  string(APPEND AVND_CUSTOM_FACTORIES "::ao::ltc_sync_factories(fx, ctx, key);\n")
+
+  if(SCORE_TESTING AND COMMAND score_add_test)
+    score_add_test(score_addon_ltc_sync_loopback
+      SOURCES tests/LtcSyncLoopbackTest.cpp LTC/LtcDecoder.cpp LTC/LtcEncoder.cpp
+              LTC/LtcEndpoint.cpp
+      LIBS ltc_deps ossia)
+    score_add_test(score_addon_ltc_input
+      SOURCES tests/LtcInputTest.cpp LTC/LtcDecoder.cpp LTC/LtcEncoder.cpp
+              LTC/LtcEndpoint.cpp
+      LIBS ltc_deps ossia)
+    score_add_test(score_addon_ltc_varispeed
+      SOURCES tests/LtcVarispeedTest.cpp LTC/LTC.cpp LTC/LtcDecoder.cpp LTC/LtcEncoder.cpp
+      LIBS ltc_deps ossia)
+    score_add_test(score_addon_ltc_generator
+      SOURCES tests/LtcGeneratorTest.cpp LTC/LTC.cpp LTC/LtcDecoder.cpp LTC/LtcEncoder.cpp
+      LIBS ltc_deps ossia)
+    score_add_test(score_addon_ltc_decoder
+      SOURCES tests/LtcDecoderTest.cpp LTC/LtcDecoder.cpp
+      LIBS ltc_deps ossia)
+    score_add_test(score_addon_ltc_dvs_clock
+      SOURCES tests/DvsClockTest.cpp LTC/DvsDecoder.cpp LTC/DvsEndpoint.cpp LTC/XWax.cpp
+      LIBS ltc_deps ossia)
+  endif()
+endif()
 
 if(COMMAND score_register_license)
   if(NOT LTC_LIBRARY)

@@ -2,17 +2,13 @@
 
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
+#include <LTC/DvsDecoder.hpp>
+
 #include <halp/audio.hpp>
+#include <halp/clock.hpp>
+#include <halp/follow.hpp>
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
-
-#include <vector>
-
-// Forward declare the xwax timecoder struct
-extern "C" {
-struct timecoder;
-struct timecode_def;
-}
 
 namespace ao
 {
@@ -84,6 +80,8 @@ struct XWaxDVS
     halp::knob_f32<"Lead-in", halp::range{0.f, 60.f, 0.f}> leadin;
     halp::spinbox_f32<"Tempo", halp::range{0.f, 300.f, 120.f}> tempo;
     halp::combobox_t<"Output Format", OutputFormat> format{OutputFormat::Seconds};
+
+    halp::follow_controls interval_drive;
   } inputs;
 
   struct
@@ -107,6 +105,9 @@ struct XWaxDVS
     halp::val_port<"Valid", bool> valid;
   } outputs;
 
+  //! The record's position as a clock, for the interval this process is in
+  halp::clock_sample clock_out;
+
   XWaxDVS();
   ~XWaxDVS();
 
@@ -116,9 +117,7 @@ struct XWaxDVS
   void operator()(halp::tick_flicks tk);
 
 private:
-  // Initialize or reinitialize the timecoder with current settings
   void init_timecoder();
-  void clear_timecoder();
 
   double convert_output(double seconds) const
   {
@@ -142,17 +141,9 @@ private:
   // Get the xwax timecode name for the current vinyl type
   const char* get_timecode_name() const;
 
-  // Get the speed multiplier for the current RPM setting
-  double get_speed_multiplier() const;
-
   halp::setup m_setup{};
 
-  // The xwax timecoder state (allocated dynamically to avoid including xwax headers)
-  struct timecoder* m_timecoder{nullptr};
-  struct timecode_def* m_timecode_def{nullptr};
-
-  // Work buffer for converting double samples to 16-bit signed shorts
-  std::vector<signed short> m_work_buffer;
+  dvs_decoder m_decoder;
 
   // Track the last settings to detect changes
   int m_last_vinyl_type{-1};
@@ -166,9 +157,6 @@ private:
   int m_quality_ring_filled{0};
   int m_quality_last_position{-1};
   double m_quality_last_pitch{0.0};
-
-  // Whether the timecoder has been initialized
-  bool m_initialized{false};
 };
 
 }

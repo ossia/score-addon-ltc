@@ -2,14 +2,16 @@
 
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
+#include <LTC/LtcDecoder.hpp>
+
 #include <halp/audio.hpp>
+#include <halp/clock.hpp>
+#include <halp/follow.hpp>
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
 
-#include <ltc.h>
-
-#include <chrono>
 #include <cmath>
+#include <optional>
 
 namespace ao
 {
@@ -56,12 +58,21 @@ struct LTCInput
     } offset;
 
     halp::combobox_t<"Output Format", OutputFormat> format{OutputFormat::Seconds};
-    halp::combobox_t<"Framerate", FrameRate> framerate{FrameRate::Auto};
+    struct : halp::combobox_t<"Framerate", FrameRate>
+    {
+      struct range
+      {
+        std::string_view values[5]{"24", "25", "29.97", "30", "Auto"};
+        FrameRate init{FrameRate::Auto};
+      };
+    } framerate{{{FrameRate::Auto}}};
 
     struct : halp::spinbox_i32<"Queue Size", halp::irange{8, 256, 32}>
     {
       void update(LTCInput& self) { self.reinit_decoder(); }
     } queue_size;
+
+    halp::follow_controls interval_drive;
   } inputs;
 
   struct
@@ -74,6 +85,9 @@ struct LTCInput
     halp::val_port<"Volume (dBFS)", double> volume{-96.0};
   } outputs;
 
+  //! The clock the LTC gives, for the interval this process is in
+  halp::clock_sample clock_out;
+
   halp::setup m_setup{};
 
   void prepare(halp::setup setup)
@@ -84,107 +98,40 @@ struct LTCInput
 
   void reinit_decoder()
   {
-    if(m_decoder)
-    {
-      ltc_decoder_free(m_decoder);
-      m_decoder = nullptr;
-    }
-
-    if(m_setup.rate <= 1)
-      return;
-
-    // Calculate audio frames per video frame (assuming 30fps as default)
-    // This is just an initial estimate; libltc tracks speed dynamically
-    int apv = static_cast<int>(m_setup.rate / 30.0);
-    m_decoder = ltc_decoder_create(apv, inputs.queue_size.value);
-    m_sample_position = 0;
-    m_last_valid_time = std::chrono::steady_clock::now();
+    m_decoder.prepare(m_setup.rate, configured_rate(), inputs.queue_size.value);
+    m_has_frame = false;
   }
 
-  ~LTCInput()
+  std::optional<ossia::sync::frame_rate> configured_rate() const noexcept
   {
-    if(m_decoder)
-    {
-      ltc_decoder_free(m_decoder);
-      m_decoder = nullptr;
-    }
-  }
-
-  // Get the actual frame rate from LTC frame flags
-  static double get_frame_rate_from_standard(LTC_TV_STANDARD standard, bool drop_frame)
-  {
-    switch(standard)
-    {
-      case LTC_TV_525_60:
-      case LTC_TV_1125_60:
-        return drop_frame ? 29.97 : 30.0;
-      case LTC_TV_625_50:
-        return 25.0;
-      case LTC_TV_FILM_24:
-        return 24.0;
-      default:
-        return 30.0;
-    }
-  }
-
-  // Detect TV standard from frame rate setting or auto-detect
-  LTC_TV_STANDARD detect_standard(const LTCFrame& frame) const
-  {
-    if(inputs.framerate.value != FrameRate::Auto)
-    {
-      switch(inputs.framerate.value)
-      {
-        case FrameRate::FPS_24:
-          return LTC_TV_FILM_24;
-        case FrameRate::FPS_25:
-          return LTC_TV_625_50;
-        case FrameRate::FPS_2997:
-        case FrameRate::FPS_30:
-        default:
-          return LTC_TV_525_60;
-      }
-    }
-
-    // Auto-detect based on frame values
-    // If frames go up to 24, it's 25fps
-    // If drop-frame bit is set, it's 29.97
-    // Otherwise assume 30fps (or 24fps for film)
-    if(frame.dfbit)
-      return LTC_TV_525_60; // 29.97 drop-frame
-
-    // Heuristic: check max frame value seen
-    int max_frame = frame.frame_tens * 10 + frame.frame_units;
-    if(max_frame >= 25)
-      return LTC_TV_525_60; // 30fps
-    else if(max_frame >= 24)
-      return LTC_TV_625_50; // 25fps
-    else
-      return LTC_TV_FILM_24; // 24fps (or could be higher, but we can't tell yet)
-  }
-
-  double get_configured_fps() const
-  {
+    using ossia::sync::frame_rate;
     switch(inputs.framerate.value)
     {
       case FrameRate::FPS_24:
-        return 24.0;
+        return frame_rate::fps_24;
       case FrameRate::FPS_25:
-        return 25.0;
+        return frame_rate::fps_25;
       case FrameRate::FPS_2997:
-        return 29.97;
+        return frame_rate::fps_29_97;
       case FrameRate::FPS_30:
-        return 30.0;
+        return frame_rate::fps_30;
       case FrameRate::Auto:
       default:
-        return 30.0;
+        return std::nullopt;
     }
   }
 
-  double to_seconds(const SMPTETimecode& tc, double fps) const
+  static double displayed_fps(ossia::sync::frame_rate r) noexcept
   {
-    double total_seconds
-        = tc.hours * 3600.0 + tc.mins * 60.0 + tc.secs + (tc.frame / fps);
-    return total_seconds + inputs.offset.value;
+    switch(ossia::sync::nominal_fps(r))
+    {
+      case 24:
+        return 24.0;
+      case 25:
+        return 25.0;
+      default:
+        return ossia::sync::is_pulled_down(r) ? 29.97 : 30.0;
+    }
   }
 
   double convert_output(double seconds) const
@@ -206,88 +153,52 @@ struct LTCInput
     }
   }
 
-  void check_timeout()
-  {
-    auto now = std::chrono::steady_clock::now();
-    auto elapsed
-        = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_last_valid_time)
-              .count();
-
-    // If no valid frame for more than 500ms, mark as invalid
-    if(elapsed > 500)
-    {
-      outputs.valid = false;
-    }
-  }
-
   using tick = halp::tick_flicks;
   void operator()(halp::tick_flicks tk)
   {
-    if(!m_decoder)
+    if(!m_decoder.prepared())
       return;
 
     const int frames = tk.frames;
     if(frames <= 0)
       return;
 
-    // Feed audio samples to the decoder
-    // We need to convert double samples to what libltc expects
-    // libltc provides ltc_decoder_write_double for this
-    ltc_decoder_write_double(
-        m_decoder, inputs.audio.channel, static_cast<size_t>(frames), m_sample_position);
-
-    m_sample_position += frames;
-
-    // Read any decoded frames from the queue
-    LTCFrameExt ltc_frame;
+    m_decoder.set_rate(configured_rate());
     bool got_frame = false;
-
-    // Process all available frames, keeping the most recent
-    while(ltc_decoder_read(m_decoder, &ltc_frame) > 0)
-    {
+    m_decoder.decode(
+        inputs.audio.channel, frames, tk.host_time_ns, [&](const ltc_frame& f) {
+      m_last = f;
       got_frame = true;
-      m_last_frame = ltc_frame;
-    }
+    });
 
+    const double offset = inputs.offset.value;
     if(got_frame)
     {
-      m_last_valid_time = std::chrono::steady_clock::now();
-
-      // Convert LTC frame to SMPTE timecode
-      SMPTETimecode tc;
-      ltc_frame_to_time(&tc, &m_last_frame.ltc, 0);
-
-      // Detect frame rate
-      LTC_TV_STANDARD standard = detect_standard(m_last_frame.ltc);
-      bool is_drop_frame = m_last_frame.ltc.dfbit != 0;
-      double fps = get_frame_rate_from_standard(standard, is_drop_frame);
-
-      if(inputs.framerate.value != FrameRate::Auto)
-      {
-        fps = get_configured_fps();
-      }
-
-      // Update outputs
-      outputs.frame_rate = fps;
-      outputs.drop_frame = is_drop_frame;
-      outputs.reverse = m_last_frame.reverse != 0;
-      outputs.volume = m_last_frame.volume;
-
-      double seconds = to_seconds(tc, fps);
-      outputs.timecode = convert_output(seconds);
-
+      m_has_frame = true;
+      outputs.frame_rate = displayed_fps(m_last.time.rate);
+      outputs.drop_frame = m_last.drop_frame;
+      outputs.reverse = m_last.reverse;
+      outputs.volume = m_last.volume_dbfs;
+      outputs.timecode = convert_output(ossia::sync::to_seconds(m_last.time) + offset);
       outputs.valid = true;
     }
 
-    // Check for timeout
-    check_timeout();
+    const bool fresh
+        = m_has_frame && (tk.host_time_ns - m_last.sample.host_ns) <= 500'000'000;
+    if(!fresh)
+      outputs.valid = false;
+
+    clock_out.valid = fresh && m_last.sample.valid;
+    clock_out.running = m_last.sample.running;
+    clock_out.position = m_last.sample.position + offset;
+    clock_out.speed = m_last.sample.speed;
+    clock_out.host_ns = m_last.sample.host_ns;
   }
 
 private:
-  LTCDecoder* m_decoder{};
-  ltc_off_t m_sample_position{0};
-  LTCFrameExt m_last_frame{};
-  std::chrono::steady_clock::time_point m_last_valid_time{};
+  ltc_decoder m_decoder;
+  ltc_frame m_last{};
+  bool m_has_frame{};
 };
 
 } // namespace ao
